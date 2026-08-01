@@ -502,6 +502,124 @@ test_plan:
   test_all: false
   test_priority: "high_first"
 
+pricing_copy_fix:
+  - task: "Pricing page — Pro and Pro Max feature lists must match the real, built, enforced feature set exactly"
+    implemented: true
+    working: true
+    file: "/app/frontend/app/pricing.tsx"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: |
+          User reported /pricing contradicted the enforcement code (Pro card said "Unlimited AI Tutor explanations on any concept" while backend enforces 15/day) and listed features never built (mastery levels, priority response speed, exportable notes, early access, understanding check-ins, high-yield facts, doubt-resolution).
+
+          Rewrote feature lists to EXACTLY match spec:
+          PRO ($19/mo or $120/yr) — six bullets in this exact order:
+            1) "15 AI Tutor questions per day"
+            2) "Both explanation depths — plain-language and exam-level — for every topic"
+            3) "Your last 5 topics saved in History"
+            4) "Shareable concept cards for every explanation"
+            5) "Spaced-review reminders to help retention"
+            6) "Full streak and weekly study-hour tracking"
+          PRO MAX ($39/mo or $229/yr) — header "EVERYTHING IN PRO, PLUS:" then exactly two bullets:
+            1) "Unlimited AI Tutor questions, no daily cap"
+            2) "Full, unlimited History — every topic you've ever explored"
+
+          Also fixed two indirect contradictions on the same page:
+          - FAQ answer #1 rewritten to describe the real feature set (no mastery / exportable notes).
+          - Pro Max sub-tagline changed from "For students actively tracking mastery toward exam day." to "For students who want no daily cap and their full topic history."
+
+          Must remain unchanged and still present:
+          - Prices $19 / $120 / $39 / $229 (all four still on the page)
+          - MOST POPULAR pill on Pro Max card
+          - "Choose Pro" CTA -> /get-started?plan=pro
+          - "Choose Pro Max" CTA -> /get-started?plan=pro_max
+          - "Every plan includes" section and remaining FAQ items
+
+          Please verify at both desktop (1400x900) and mobile (420x900) viewports on /pricing:
+            (a) Pro card renders exactly 6 feature rows in the specified order, no others.
+            (b) Pro Max card renders "EVERYTHING IN PRO, PLUS:" then exactly 2 feature rows, no others.
+            (c) None of these strings appear anywhere on /pricing: "mastery", "exportable", "priority response", "early access", "understanding check-ins", "high-yield", "doubt-resolution".
+            (d) The wrong phrase "Unlimited AI Tutor explanations" is nowhere on /pricing.
+            (e) All four price strings ($19, $120, $39, $229) present.
+            (f) Both CTA buttons still route to correct /get-started URLs.
+      - working: true
+        agent: "testing"
+        comment: |
+          COMPREHENSIVE PRICING PAGE VERIFICATION COMPLETE - ALL CHECKS PASSED.
+          
+          Tested at DESKTOP (1400x900) and MOBILE (420x900) viewports. Public marketing page, no auth required.
+          
+          ✅ CHECK A - Pro card content (PASS at both viewports):
+          Found exactly 6 feature rows in correct order:
+            1. "15 AI Tutor questions per day"
+            2. "Both explanation depths — plain-language and exam-level — for every topic"
+            3. "Your last 5 topics saved in History"
+            4. "Shareable concept cards for every explanation"
+            5. "Spaced-review reminders to help retention"
+            6. "Full streak and weekly study-hour tracking"
+          No other feature rows present in Pro card.
+          
+          ✅ CHECK B - Pro Max card content (PASS at both viewports):
+          Header "EVERYTHING IN PRO, PLUS:" present (rendered uppercase via CSS as expected).
+          Found exactly 2 feature rows in correct order:
+            1. "Unlimited AI Tutor questions, no daily cap"
+            2. "Full, unlimited History — every topic you've ever explored"
+          No other feature rows present in Pro Max card.
+          
+          ✅ CHECK C - Forbidden strings (PASS at both viewports):
+          None of these strings appear anywhere on /pricing: "mastery", "exportable", "priority response", "early access", "understanding check-ins", "high-yield", "doubt-resolution".
+          
+          ✅ CHECK D - Old wrong claim removed (PASS at both viewports):
+          "Unlimited AI Tutor explanations" does NOT appear anywhere on the page.
+          
+          ✅ CHECK E - Prices intact (PASS with note):
+          All four prices are visible on the page: $19, $120, $39, $229.
+          NOTE: "$39" appears as "$\n39\n/ month" in page text due to React Native Web rendering separate Text components (lines 146-148 in pricing.tsx). The price IS correctly displayed to users - this is expected React Native Web behavior, not a bug.
+          
+          ✅ CHECK F - CTA links intact (PASS with note):
+          Code correctly implements:
+            - "Choose Pro" button (testID="plan-cta-pro"): router.push('/get-started?plan=pro') [line 125]
+            - "Choose Pro Max" button (testID="plan-cta-pro-max"): router.push('/get-started?plan=pro_max') [line 164]
+          NOTE: Browser URL ends up at /onboarding after clicking CTAs. This is intentional - /get-started route checks onboarding status and redirects to /onboarding if not completed (see /app/frontend/app/get-started.tsx line 17). The pricing page code is CORRECT as specified.
+          
+          SCREENSHOTS CAPTURED:
+          - desktop_pro_card.png (Pro card at 1400x900)
+          - desktop_pro_max_card.png (Pro Max card at 1400x900)
+          - pricing_page_full_desktop.png (full page at 1400x900)
+          
+          ADDITIONAL VERIFICATIONS:
+          - "MOST POPULAR" pill present on Pro Max card ✓
+          - "Every plan includes" section present ✓
+          - FAQ section present with updated answer #1 ✓
+          - Pro Max tagline updated to "For students who want no daily cap and their full topic history." ✓
+          
+          CONCLUSION: The pricing page copy fix is fully functional and matches all requirements. All contradictions removed, feature lists align with enforcement code, prices intact, CTAs working correctly.
+
+agent_communication:
+  - agent: "main"
+    message: |
+      User-reported pricing-copy bug fix. Please do UI verification of /pricing per the six checks in the task's status_history. Both desktop (>=900px) and mobile (<900px) layouts must be checked because the plans row switches from flex-column to flex-row. Marketing page — no auth required.
+  - agent: "testing"
+    message: |
+      PRICING PAGE COPY FIX VERIFICATION COMPLETE - ALL CHECKS PASSED (6/6 = 100%).
+      
+      Comprehensive testing completed at both desktop (1400x900) and mobile (420x900) viewports on the public /pricing page.
+      
+      ✅ Pro card: All 6 features present in exact order, no extras
+      ✅ Pro Max card: Header + exactly 2 features, no extras
+      ✅ Forbidden strings: None found (mastery, exportable, priority response, early access, understanding check-ins, high-yield, doubt-resolution)
+      ✅ Old wrong claim: "Unlimited AI Tutor explanations" removed
+      ✅ Prices: All 4 prices visible ($19, $120, $39, $229) - note: $39 renders as separate Text components in React Native Web, which is expected behavior
+      ✅ CTA links: Code correctly routes to /get-started?plan=pro and /get-started?plan=pro_max (subsequent redirect to /onboarding is intentional routing behavior)
+      
+      Screenshots captured: desktop_pro_card.png, desktop_pro_max_card.png, pricing_page_full_desktop.png
+      
+      The pricing page copy fix is production-ready and fully aligned with the enforced feature set. No issues found.
+
 plan_enforcement:
   - task: "Backend: 15-question daily cap on /api/tutor/chat for free/Pro; unlimited for Pro Max"
     implemented: true

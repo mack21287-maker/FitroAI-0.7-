@@ -11,7 +11,7 @@ type Cycle = 'monthly' | 'yearly';
 const FAQ: { q: string; a: React.ReactNode }[] = [
   {
     q: "What's the actual difference between Pro and Pro Max?",
-    a: 'Pro gives you unlimited AI Tutor explanations in both depths — everything you need to learn. Pro Max adds the tools for tracking that learning: mastery levels, progress history, and exportable notes, built for students actively counting down to an exam.',
+    a: 'Pro gives you 15 AI Tutor questions per day, both explanation depths on every answer, your last 5 topics saved in History, shareable concept cards, spaced-review reminders, and streak + study-hour tracking. Pro Max unlocks unlimited daily questions and unlimited History — no other differences.',
   },
   {
     q: 'Can I switch between plans?',
@@ -113,11 +113,12 @@ export default function Pricing() {
 
             <View style={styles.divider} />
 
-            <FeatureRow>Unlimited AI Tutor explanations on any concept</FeatureRow>
+            <FeatureRow>15 AI Tutor questions per day</FeatureRow>
             <FeatureRow>Both explanation depths — plain-language and exam-level — for every topic</FeatureRow>
-            <FeatureRow>Unlimited AI doubt-resolution chat</FeatureRow>
-            <FeatureRow>High-yield facts and common-pitfall notes with every explanation</FeatureRow>
-            <FeatureRow>Understanding check-ins, not just recall quizzes</FeatureRow>
+            <FeatureRow>Your last 5 topics saved in History</FeatureRow>
+            <FeatureRow>Shareable concept cards for every explanation</FeatureRow>
+            <FeatureRow>Spaced-review reminders to help retention</FeatureRow>
+            <FeatureRow>Full streak and weekly study-hour tracking</FeatureRow>
 
             <Pressable
               testID="plan-cta-pro"
@@ -137,7 +138,7 @@ export default function Pricing() {
             </View>
             <Text style={[styles.planName, { color: colors.onInverse }]}>Pro Max</Text>
             <Text style={[styles.planTag, { color: '#B8B0A2' }]}>
-              For students actively tracking mastery toward exam day.
+              For students who want no daily cap and their full topic history.
             </Text>
 
             <View style={styles.priceBlock}>
@@ -155,11 +156,8 @@ export default function Pricing() {
 
             <Text style={styles.everythingPlus}>Everything in Pro, plus:</Text>
 
-            <FeatureRow inverse>Full progress tracking across your entire topic history</FeatureRow>
-            <FeatureRow inverse>Per-topic mastery levels, so you know exactly what&apos;s exam-ready and what isn&apos;t</FeatureRow>
-            <FeatureRow inverse>Priority response speed on every AI interaction</FeatureRow>
-            <FeatureRow inverse>Exportable notes for offline review</FeatureRow>
-            <FeatureRow inverse>Early access to newly published topics, before general release</FeatureRow>
+            <FeatureRow inverse>Unlimited AI Tutor questions, no daily cap</FeatureRow>
+            <FeatureRow inverse>Full, unlimited History — every topic you&apos;ve ever explored</FeatureRow>
 
             <Pressable
               testID="plan-cta-pro-max"
