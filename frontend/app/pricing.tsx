@@ -11,7 +11,7 @@ type Cycle = 'monthly' | 'yearly';
 const FAQ: { q: string; a: React.ReactNode }[] = [
   {
     q: "What's the actual difference between Pro and Pro Max?",
-    a: 'Pro gives you the full library and unlimited explanations in both depths — everything you need to learn. Pro Max adds the tools for tracking that learning: mastery levels, progress history, and exportable notes, built for students actively counting down to an exam.',
+    a: 'Pro gives you unlimited AI Tutor explanations in both depths — everything you need to learn. Pro Max adds the tools for tracking that learning: mastery levels, progress history, and exportable notes, built for students actively counting down to an exam.',
   },
   {
     q: 'Can I switch between plans?',
@@ -113,7 +113,7 @@ export default function Pricing() {
 
             <View style={styles.divider} />
 
-            <FeatureRow>Access to the complete topic library</FeatureRow>
+            <FeatureRow>Unlimited AI Tutor explanations on any concept</FeatureRow>
             <FeatureRow>Both explanation depths — plain-language and exam-level — for every topic</FeatureRow>
             <FeatureRow>Unlimited AI doubt-resolution chat</FeatureRow>
             <FeatureRow>High-yield facts and common-pitfall notes with every explanation</FeatureRow>
@@ -180,7 +180,7 @@ export default function Pricing() {
           {[
             'No long-term contract — cancel anytime, effective at the end of your current billing period',
             'Secure payment processing',
-            'Regular expansion of the topic library at no extra charge',
+            'Ongoing improvements to the AI Tutor at no extra charge',
             'The same core teaching methodology across every plan: analogy first, plain language second, exam depth third',
           ].map((f) => (
             <View key={f} style={[styles.incRow, isWide && { flexBasis: '48%' }]}>

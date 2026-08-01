@@ -56,11 +56,11 @@ export default function TabsLayout() {
         }}
       />
       <Tabs.Screen
-        name="library"
+        name="history"
         options={{
-          title: 'Library',
+          title: 'History',
           tabBarIcon: ({ color, focused }) => (
-            <TabIcon name={focused ? 'library' : 'library-outline'} color={color} focused={focused} />
+            <TabIcon name={focused ? 'time' : 'time-outline'} color={color} focused={focused} />
           ),
         }}
       />

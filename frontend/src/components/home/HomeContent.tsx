@@ -255,15 +255,15 @@ export function HomeContent({
           <Pressable
             testID={tid('home-empty-cta')}
             style={[styles.emptyCard, shadows.card]}
-            onPress={() => router.push('/(tabs)/library')}
+            onPress={() => router.push('/(tabs)/tutor')}
           >
             <View style={styles.emptyIcon}>
-              <Ionicons name="book-outline" size={22} color={colors.accent} />
+              <Ionicons name="sparkles-outline" size={22} color={colors.accent} />
             </View>
             <View style={{ flex: 1 }}>
               <Text style={styles.emptyTitle}>Start your first topic</Text>
               <Text style={styles.emptySub}>
-                Open the topic library to explore what Fitro can explain.
+                Ask the AI Tutor a concept — it&apos;ll show up here next time.
               </Text>
             </View>
             <Ionicons name="chevron-forward" size={20} color={colors.textSecondary} />

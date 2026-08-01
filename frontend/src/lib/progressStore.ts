@@ -288,6 +288,30 @@ export async function getDueForReview(limit = 3): Promise<HomeReviewTopic[]> {
   });
 }
 
+/** Full paginated history of tutor + library interactions, most recent
+ * first. Powers the History tab. Unlike getRecentTopics/getDueForReview
+ * this does NOT time-window the results — the user sees everything they've
+ * ever opened or shared, until the limit.
+ */
+export async function getFullHistory(limit = 200): Promise<HomeRecentTopic[]> {
+  const uid = await currentUserId();
+  if (!uid) return [];
+  const { data } = await supabase
+    .from('topic_interactions')
+    .select('topic_id, topic_name, specialty, last_opened_ts, open_count')
+    .eq('user_id', uid)
+    .order('last_opened_ts', { ascending: false })
+    .limit(Math.max(1, Math.min(500, limit)));
+  return (data ?? []).map((r: any) => ({
+    id: r.topic_id,
+    name: r.topic_name || 'Topic',
+    specialty: r.specialty || '',
+    opened_at: r.last_opened_ts,
+    open_count: r.open_count ?? 1,
+    source: sourceOf(r.topic_id),
+  }));
+}
+
 export async function getHomeData(limit = 3): Promise<HomeData> {
   const [streak, weekly, recent, due] = await Promise.all([
     getStreakDays(),
