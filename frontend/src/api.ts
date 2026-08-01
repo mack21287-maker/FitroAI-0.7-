@@ -1,3 +1,9 @@
+import {
+  logActivity as _supaLogActivity,
+  getHomeData as _supaGetHome,
+  getProgressSummary as _supaGetProgressSummary,
+} from '@/src/lib/progressStore';
+
 const BASE = process.env.EXPO_PUBLIC_BACKEND_URL as string;
 
 async function req<T = any>(path: string, opts: RequestInit = {}): Promise<T> {
@@ -44,36 +50,19 @@ export const api = {
     topic_id?: string;
     topic_name?: string;
     topic_specialty?: string;
-  }) => req('/activity/log', { method: 'POST', body: JSON.stringify(body) }),
-  progressSummary: (uid: string) =>
-    req<{
-      streak_days: number;
-      weekly_hours: number[];
-      total_hours_this_week: number;
-      today_active: boolean;
-    }>(`/progress/${uid}/summary`),
-  home: (uid: string) =>
-    req<{
-      streak_days: number;
-      total_hours_this_week: number;
-      today_active: boolean;
-      recent_topics: Array<{
-        id: string;
-        name: string;
-        specialty: string;
-        opened_at: string;
-        open_count: number;
-        source: 'library' | 'tutor';
-      }>;
-      due_for_review: Array<{
-        id: string;
-        name: string;
-        specialty: string;
-        last_opened_at: string;
-        days_since: number;
-        source: 'library' | 'tutor';
-      }>;
-    }>(`/home/${uid}`),
+  }) =>
+    // Migrated to Supabase (RLS-scoped, direct from the client). user_id is
+    // ignored here because auth.uid() drives the write; kept in the signature
+    // so existing call-sites don't need to change.
+    _supaLogActivity({
+      kind: body.kind,
+      seconds: body.seconds,
+      topic_id: body.topic_id,
+      topic_name: body.topic_name,
+      topic_specialty: body.topic_specialty,
+    }),
+  progressSummary: (_uid: string) => _supaGetProgressSummary(),
+  home: (_uid: string) => _supaGetHome(),
   scanReminders: (uid: string) =>
     req<{ enqueued: any[]; count: number }>(`/reminders/scan/${uid}`, { method: 'POST' }),
   listReminders: (uid: string) =>

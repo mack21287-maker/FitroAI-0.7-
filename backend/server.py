@@ -427,112 +427,22 @@ async def _log_activity(
     topic_name: Optional[str] = None,
     topic_specialty: Optional[str] = None,
 ) -> None:
-    """Upsert one document per (user_id, calendar_date_utc) in db.activity.
-    Any interaction of any kind marks the day as active, incrementing the
-    per-kind counter and study_seconds. A user only needs to interact once
-    on a given calendar day for that day to count toward the streak.
-
-    If a topic_id is provided, ALSO upsert an entry in db.topic_interactions
-    tracking the latest opened_at per (user_id, topic_id) — this powers the
-    "Continue where you left off" section on the home screen.
+    """No-op stub. Activity + topic_interactions have been migrated to
+    Supabase and are now written directly by the frontend (RLS-scoped via
+    auth.uid()). Kept as a no-op so existing call-sites don't need to change,
+    but deliberately touches NO Mongo collection.
     """
-    if not user_id:
-        return
-    date_str = _today_utc_date().isoformat()
-    now = datetime.now(timezone.utc)
-    now_iso = _iso(now)
-    kind_field = {
-        "topic": "topics_opened",
-        "tutor": "tutor_messages",
-        "quiz": "quiz_attempts",
-    }.get(kind, "topics_opened")
-    await db.activity.update_one(
-        {"user_id": user_id, "date": date_str},
-        {
-            "$inc": {kind_field: 1, "study_seconds": max(0, int(seconds))},
-            "$setOnInsert": {
-                "user_id": user_id,
-                "date": date_str,
-                "created_at": now_iso,
-            },
-            "$set": {"updated_at": now_iso},
-        },
-        upsert=True,
-    )
-
-    if topic_id:
-        # Tutor-derived topics use synthetic ids like "tutor:<hash>". Everything
-        # else is a real library topic pinged from /topic/[id].
-        source = "tutor" if str(topic_id).startswith("tutor:") else "library"
-        set_fields = {
-            "last_opened_at": now_iso,
-            "last_opened_ts": now.timestamp(),
-            "user_id": user_id,
-            "topic_id": topic_id,
-            "source": source,
-        }
-        if topic_name:
-            set_fields["topic_name"] = topic_name
-        if topic_specialty:
-            set_fields["topic_specialty"] = topic_specialty
-        await db.topic_interactions.update_one(
-            {"user_id": user_id, "topic_id": topic_id},
-            {
-                "$set": set_fields,
-                "$inc": {"open_count": 1},
-                "$setOnInsert": {"first_opened_at": now_iso},
-            },
-            upsert=True,
-        )
+    return None
 
 
 async def _compute_streak(user_id: str) -> int:
-    """Consecutive-day streak driven by db.activity. The streak ends on
-    today (if there's activity today) or yesterday (grace period). If the
-    user has missed both today and yesterday, streak resets to 0.
-    """
-    docs = await db.activity.find(
-        {"user_id": user_id}, {"_id": 0, "date": 1}
-    ).to_list(400)
-    if not docs:
-        return 0
-    unique_dates = sorted({d["date"] for d in docs}, reverse=True)
-    today = _today_utc_date()
-    latest = _date.fromisoformat(unique_dates[0])
-    if (today - latest).days > 1:
-        return 0
-    streak = 1
-    prev = latest
-    for s in unique_dates[1:]:
-        d = _date.fromisoformat(s)
-        gap = (prev - d).days
-        if gap == 1:
-            streak += 1
-            prev = d
-        elif gap == 0:
-            continue
-        else:
-            break
-    return streak
+    """No-op. Streak is now derived on the frontend from Supabase.activity."""
+    return 0
 
 
 async def _compute_weekly_hours(user_id: str):
-    """Return (weekly_hours[7], total_hours, today_active) where weekly_hours
-    is Mon..Sun (index 0 = Monday) of the ISO week containing today (UTC),
-    in hours (float, rounded to 2dp).
-    """
-    today = _today_utc_date()
-    monday = today - _timedelta(days=today.weekday())
-    week_dates = [(monday + _timedelta(days=i)).isoformat() for i in range(7)]
-    docs = await db.activity.find(
-        {"user_id": user_id, "date": {"$in": week_dates}},
-        {"_id": 0, "date": 1, "study_seconds": 1},
-    ).to_list(20)
-    by_date = {d["date"]: d.get("study_seconds", 0) for d in docs}
-    hours = [round(by_date.get(dt, 0) / 3600.0, 2) for dt in week_dates]
-    total = round(sum(hours), 2)
-    today_active = today.isoformat() in by_date
-    return hours, total, today_active
+    """No-op. Weekly hours are now derived on the frontend from Supabase.activity."""
+    return [0, 0, 0, 0, 0, 0, 0], 0.0, False
 
 
 class ActivityLogRequest(BaseModel):
@@ -701,31 +611,11 @@ async def tutor_chat(req: ChatRequest):
         "created_at": _iso(datetime.now(timezone.utc)),
     })
 
-    # Streak/study-time bookkeeping + topic classification. We classify
-    # EVERY free-form tutor question (not just the first turn) so the Home
-    # "Continue where you left off" list reflects the concept the student
-    # actually asked about most recently — even inside a long-running session.
-    # _log_activity upserts by (user_id, topic_id), so re-asking the same
-    # concept just bumps its open_count and last_opened_at instead of
-    # creating duplicate rows.
-    tutor_topic = None
-    if req.user_id:
-        tutor_topic = await _classify_tutor_topic(req.message, req.session_id)
-
-    if tutor_topic:
-        await _log_activity(
-            req.user_id,
-            "tutor",
-            45,
-            topic_id=_tutor_topic_id(tutor_topic["topic"]),
-            topic_name=tutor_topic["topic"],
-            topic_specialty=tutor_topic["specialty"],
-        )
-    else:
-        # Classifier declined (e.g. greeting / not a study topic) — still
-        # mark the day active for the streak without a topic-interactions row.
-        await _log_activity(req.user_id, "tutor", 45)
-
+    # Activity/streak + topic_interactions bookkeeping has moved to the
+    # frontend, which writes directly to Supabase (RLS-scoped via auth.uid()).
+    # The tutor endpoint no longer touches Mongo's progress collections and
+    # no longer runs the LLM topic classifier — the Share button in the tutor
+    # UI is what promotes a chat message to a `topic_interactions` row.
     return ChatResponse(reply=reply_text)
 
 
@@ -921,51 +811,17 @@ async def progress_summary(user_id: str):
 
 @api_router.get("/home/{user_id}")
 async def home(user_id: str, limit: int = 3):
-    """Payload for the Home tab. Returns just the pieces required by the four
-    homepage sections: streak, this-week study total, and the user's most
-    recently interacted-with topics.
+    """Deprecated stub. Home data (streak, weekly hours, recent topics,
+    due for review) is now computed on the client directly from Supabase
+    (activity + topic_interactions). This endpoint returns empty defaults
+    to preserve the response shape for any stragglers still calling it.
     """
-    streak = await _compute_streak(user_id)
-    _weekly, total_hours, today_active = await _compute_weekly_hours(user_id)
-
-    lim = max(1, min(10, int(limit)))
-    # "Continue where you left off" only shows topics touched within the last
-    # REVIEW_AFTER_DAYS. Anything older belongs in Due-for-review so a topic
-    # never appears in both sections at once.
-    recent_cutoff = datetime.now(timezone.utc) - timedelta(days=REVIEW_AFTER_DAYS)
-    interactions = await db.topic_interactions.find(
-        {"user_id": user_id, "last_opened_ts": {"$gt": recent_cutoff}},
-        {"_id": 0},
-    ).sort("last_opened_ts", -1).to_list(lim)
-
-    # Hydrate topic details in case name/specialty weren't saved on the ping.
-    topic_ids = [it["topic_id"] for it in interactions]
-    topic_map = {}
-    if topic_ids:
-        async for t in db.topics.find({"id": {"$in": topic_ids}}, {"_id": 0}):
-            topic_map[t["id"]] = t
-
-    recent_topics = []
-    for it in interactions:
-        t = topic_map.get(it["topic_id"])
-        # Prefer the (mutable) topic catalog data for library rows so admin
-        # renames flow through; fall back to the values we captured on the
-        # ping (this is the only source of truth for tutor-derived topics).
-        recent_topics.append({
-            "id": it["topic_id"],
-            "name": (t["name"] if t else None) or it.get("topic_name") or "Topic",
-            "specialty": (t["specialty"] if t else None) or it.get("topic_specialty") or "",
-            "opened_at": it.get("last_opened_at"),
-            "open_count": it.get("open_count", 1),
-            "source": it.get("source") or ("tutor" if str(it["topic_id"]).startswith("tutor:") else "library"),
-        })
-
     return {
-        "streak_days": streak,
-        "total_hours_this_week": total_hours,
-        "today_active": today_active,
-        "recent_topics": recent_topics,
-        "due_for_review": await _due_for_review(user_id, limit=3),
+        "streak_days": 0,
+        "total_hours_this_week": 0.0,
+        "today_active": False,
+        "recent_topics": [],
+        "due_for_review": [],
     }
 
 
@@ -981,48 +837,13 @@ REVIEW_MAX_AGE_DAYS = 30
 
 
 async def _due_for_review(user_id: str, limit: int = 3) -> List[dict]:
-    """Return up to `limit` topics the user last engaged with roughly
-    3 days ago, sorted oldest-touched first (so the most stale one nudges
-    the loudest). Free for all users — no subscription gating.
+    """No-op. Due-for-review is now derived on the frontend from
+    Supabase.topic_interactions. Kept as a stub so other code paths
+    (reminders scan, etc.) can still be called without exploding, but
+    returns an empty list — those paths will need their own migration if
+    they're ever re-enabled.
     """
-    now = datetime.now(timezone.utc)
-    upper = now - timedelta(days=REVIEW_AFTER_DAYS)
-    lower = now - timedelta(days=REVIEW_MAX_AGE_DAYS)
-    cursor = db.topic_interactions.find(
-        {
-            "user_id": user_id,
-            "last_opened_ts": {"$lte": upper, "$gte": lower},
-        },
-        {"_id": 0},
-    ).sort("last_opened_ts", 1)
-    interactions = await cursor.to_list(limit)
-    if not interactions:
-        return []
-
-    topic_ids = [it["topic_id"] for it in interactions]
-    topic_map: dict = {}
-    async for t in db.topics.find({"id": {"$in": topic_ids}}, {"_id": 0}):
-        topic_map[t["id"]] = t
-
-    out = []
-    for it in interactions:
-        t = topic_map.get(it["topic_id"])
-        # Mongo BSON round-trips datetimes as tz-naive; treat them as UTC.
-        last_ts = it.get("last_opened_ts")
-        if isinstance(last_ts, datetime) and last_ts.tzinfo is None:
-            last_ts = last_ts.replace(tzinfo=timezone.utc)
-        days_ago = max(REVIEW_AFTER_DAYS, (now - last_ts).days) if last_ts else REVIEW_AFTER_DAYS
-        out.append({
-            "id": it["topic_id"],
-            "name": (t["name"] if t else None) or it.get("topic_name") or "Topic",
-            "specialty": (t["specialty"] if t else None) or it.get("topic_specialty") or "",
-            "last_opened_at": it.get("last_opened_at"),
-            "days_since": days_ago,
-            "source": it.get("source") or (
-                "tutor" if str(it["topic_id"]).startswith("tutor:") else "library"
-            ),
-        })
-    return out
+    return []
 
 
 @api_router.get("/reminders/{user_id}")

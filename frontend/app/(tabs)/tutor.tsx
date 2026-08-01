@@ -13,6 +13,17 @@ import { StreamingText, HighlightedText, ThinkingIndicator } from '@/src/compone
 import { ShareCard } from '@/src/components/share/ShareCard';
 import { captureAndShareConceptCard } from '@/src/components/share/captureAndShare';
 
+/** Stable synthetic topic id for tutor-derived topics so re-asking the same
+ * concept dedupes into a single row in topic_interactions. Mirrors the
+ * previous backend `_tutor_topic_id` helper. */
+function tutorTopicId(name: string): string {
+  const norm = (name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  // Small non-crypto hash — good enough for deduping user's own topic keys.
+  let h = 0;
+  for (let i = 0; i < norm.length; i++) h = ((h << 5) - h + norm.charCodeAt(i)) | 0;
+  return 'tutor:' + Math.abs(h).toString(16).slice(0, 12);
+}
+
 type Msg = { id: string; role: 'user' | 'assistant'; text: string; streamed?: boolean };
 
 /**
@@ -122,6 +133,20 @@ export default function Tutor() {
         shareTitle: `${topicName} — Fitro`,
         shareText: `${topicName} explained by Fitro — fitro.co.in`,
       });
+      // Log a topic_interactions row for this shared concept so it shows up
+      // in "Continue where you left off" on Home. Kind stays 'tutor' so the
+      // day's tutor_messages counter isn't double-counted against the
+      // topic-open bucket. Silent-fail — sharing should not depend on it.
+      if (topicName) {
+        api.logActivity({
+          user_id: uid,
+          kind: 'tutor',
+          seconds: 0,
+          topic_id: tutorTopicId(topicName),
+          topic_name: topicName,
+          topic_specialty: 'General Medicine',
+        }).catch(() => {});
+      }
       setShareToastForId({
         id: msg.id,
         text: res.ok
@@ -180,6 +205,10 @@ export default function Tutor() {
     try {
       const res = await api.chat({ user_id: uid, session_id: sessionId, message: msg, mode });
       setMessages((m) => [...m, { id: 'a_' + Date.now(), role: 'assistant', text: res.reply, streamed: false }]);
+      // Mark the day active in Supabase.activity so the streak + weekly-hours
+      // widgets pick this session up. No topic write here — that only happens
+      // when the user hits Share on a specific assistant message.
+      api.logActivity({ user_id: uid, kind: 'tutor', seconds: 45 }).catch(() => {});
     } catch {
       setMessages((m) => [
         ...m,
