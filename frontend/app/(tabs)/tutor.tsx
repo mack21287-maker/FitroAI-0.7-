@@ -7,7 +7,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams } from 'expo-router';
 import { colors, spacing, radii, type, fonts, shadows } from '@/src/theme';
-import { api } from '@/src/api';
+import { api, DailyLimitError } from '@/src/api';
 import { getUserId, getSessionId, resetSession } from '@/src/user';
 import { StreamingText, HighlightedText, ThinkingIndicator } from '@/src/components/ai/StreamingText';
 import { ShareCard } from '@/src/components/share/ShareCard';
@@ -209,11 +209,21 @@ export default function Tutor() {
       // widgets pick this session up. No topic write here — that only happens
       // when the user hits Share on a specific assistant message.
       api.logActivity({ user_id: uid, kind: 'tutor', seconds: 45 }).catch(() => {});
-    } catch {
-      setMessages((m) => [
-        ...m,
-        { id: 'e_' + Date.now(), role: 'assistant', text: 'Sorry — I could not reach the tutor. Please try again.', streamed: true },
-      ]);
+    } catch (err) {
+      // Distinguish the daily-cap 429 from a real transport/LLM error so we
+      // render the plan-aware upgrade prompt as an assistant bubble instead
+      // of the generic "Sorry — I could not reach the tutor" line.
+      if (err instanceof DailyLimitError) {
+        setMessages((m) => [
+          ...m,
+          { id: 'l_' + Date.now(), role: 'assistant', text: err.friendly, streamed: true },
+        ]);
+      } else {
+        setMessages((m) => [
+          ...m,
+          { id: 'e_' + Date.now(), role: 'assistant', text: 'Sorry — I could not reach the tutor. Please try again.', streamed: true },
+        ]);
+      }
     } finally {
       setLoading(false);
       setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 100);

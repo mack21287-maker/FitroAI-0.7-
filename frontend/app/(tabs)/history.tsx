@@ -7,7 +7,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, spacing, radii, type, fonts, shadows, APP_NAME } from '@/src/theme';
-import { getFullHistory, type HomeRecentTopic } from '@/src/lib/progressStore';
+import { getFullHistory, getUserPlan, type HomeRecentTopic, type EffectivePlan } from '@/src/lib/progressStore';
 
 /** Same specialty->icon map used on the Home "Continue where you left off"
  * cards so the History rows feel like they belong to the same design system. */
@@ -47,20 +47,25 @@ function timeAgo(iso?: string | null): string {
   return `${years} year${years === 1 ? '' : 's'} ago`;
 }
 
+const PRO_HISTORY_LIMIT = 5;
+
 export default function History() {
   const router = useRouter();
   const { width } = useWindowDimensions();
   const isWide = width >= 900;
   const [items, setItems] = useState<HomeRecentTopic[]>([]);
+  const [plan, setPlan] = useState<EffectivePlan>('pro');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
   const load = async () => {
     try {
-      const rows = await getFullHistory(200);
+      const [rows, p] = await Promise.all([getFullHistory(200), getUserPlan()]);
       setItems(rows);
+      setPlan(p);
     } catch {
       setItems([]);
+      setPlan('pro');
     } finally {
       setLoading(false);
     }
@@ -131,7 +136,7 @@ export default function History() {
           </View>
         ) : (
           <View style={styles.list} testID="history-list">
-            {items.map((t) => {
+            {(plan === 'pro_max' ? items : items.slice(0, PRO_HISTORY_LIMIT)).map((t) => {
               const iconName = iconForSpecialty(t.specialty);
               const specialtyLabel = (t.specialty || 'General').trim();
               return (
@@ -160,6 +165,28 @@ export default function History() {
                 </Pressable>
               );
             })}
+
+            {plan !== 'pro_max' && items.length > PRO_HISTORY_LIMIT && (
+              <Pressable
+                testID="history-upgrade-prompt"
+                onPress={() => router.push('/pricing')}
+                style={[styles.upgradeCard, shadows.card]}
+              >
+                <View style={styles.upgradeIcon}>
+                  <Ionicons name="lock-closed" size={20} color={colors.accentDeep} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.upgradeTitle}>
+                    {items.length - PRO_HISTORY_LIMIT} more{' '}
+                    {items.length - PRO_HISTORY_LIMIT === 1 ? 'entry' : 'entries'} hidden
+                  </Text>
+                  <Text style={styles.upgradeSub}>
+                    Pro shows your 5 most recent asks. Upgrade to Pro Max to see your full history.
+                  </Text>
+                </View>
+                <Ionicons name="arrow-forward" size={18} color={colors.accentDeep} />
+              </Pressable>
+            )}
           </View>
         )}
       </ScrollView>
@@ -277,5 +304,34 @@ const styles = StyleSheet.create({
     color: colors.onInverse,
     fontFamily: fonts.sansSemi,
     fontSize: 14,
+  },
+  upgradeCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: spacing.md,
+    borderRadius: radii.card,
+    backgroundColor: colors.accentSoft,
+    marginTop: 4,
+  },
+  upgradeIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: colors.bgElevated,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  upgradeTitle: {
+    fontFamily: fonts.sansSemi,
+    fontSize: type.bodySm,
+    color: colors.accentDeep,
+    marginBottom: 2,
+  },
+  upgradeSub: {
+    fontFamily: fonts.sans,
+    fontSize: 13,
+    color: colors.accentDeep,
+    opacity: 0.85,
   },
 });

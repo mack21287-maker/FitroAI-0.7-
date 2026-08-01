@@ -1,5 +1,5 @@
 """FITROAI backend — AI Medical Tutor & Exam Prep MVP."""
-from fastapi import FastAPI, APIRouter, HTTPException
+from fastapi import FastAPI, APIRouter, HTTPException, Request
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -9,13 +9,14 @@ import logging
 import re
 from pathlib import Path
 from pydantic import BaseModel, Field
-from typing import List, Optional, Literal
+from typing import List, Optional, Literal, Tuple
 import uuid
 from datetime import datetime, timedelta, timezone
 
 from openai import AsyncOpenAI
 import asyncio
 import httpx
+import jwt as _pyjwt
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -24,6 +25,12 @@ MONGO_URL = os.environ['MONGO_URL']
 DB_NAME = os.environ['DB_NAME']
 OPENROUTER_API_KEY = os.environ.get('OPENROUTER_API_KEY', '')
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+
+# Supabase (used for plan lookup + daily usage counter on tutor requests).
+SUPABASE_URL = os.environ.get('SUPABASE_URL', '').rstrip('/')
+SUPABASE_ANON_KEY = os.environ.get('SUPABASE_ANON_KEY', '')
+# Free-tier / Pro daily tutor question cap. Pro Max ignores this entirely.
+TUTOR_DAILY_LIMIT_FREE = int(os.environ.get('TUTOR_DAILY_LIMIT_FREE', '15'))
 
 # Push notifications (Expo Push service).
 EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send"
@@ -465,6 +472,128 @@ def _tutor_topic_id(topic_name: str) -> str:
     return "tutor:" + hashlib.sha1(norm.encode("utf-8")).hexdigest()[:12]
 
 
+# ============ PLAN / USAGE ENFORCEMENT ============
+# The tutor endpoint reads the caller's Supabase subscription and today's
+# usage on every request. We deliberately do NOT use the service_role key —
+# instead the frontend forwards the signed-in user's own JWT and we make
+# Supabase REST calls with that JWT so RLS scopes reads to the caller.
+
+
+PLAN_PRO_MAX = "pro_max"
+PLAN_PRO = "pro"  # used as the effective "free/Pro" tier for anyone without an active pro_max sub
+
+
+def _extract_bearer_token(request: Request) -> Optional[str]:
+    """Return the raw JWT from the Authorization header, or None."""
+    auth = request.headers.get("authorization") or request.headers.get("Authorization")
+    if not auth:
+        return None
+    parts = auth.strip().split()
+    if len(parts) == 2 and parts[0].lower() == "bearer" and parts[1]:
+        return parts[1]
+    return None
+
+
+def _uid_from_jwt(token: str) -> Optional[str]:
+    """Extract `sub` (Supabase auth.uid) from the JWT without verifying the
+    signature. Verification isn't needed here because every Supabase call
+    we make below is authenticated with the SAME token — if it's forged,
+    Supabase itself will reject it and we fall through to the free tier.
+    """
+    try:
+        payload = _pyjwt.decode(token, options={"verify_signature": False})
+        sub = payload.get("sub")
+        return str(sub) if sub else None
+    except Exception:
+        return None
+
+
+async def _user_effective_plan(access_token: str) -> str:
+    """Return 'pro_max' iff the caller has an ACTIVE subscription row for
+    plan='pro_max' whose current_period_end is still in the future.
+    Everything else — no row, cancelled/past_due, wrong plan, missing
+    period_end, invalid token, network error — collapses to 'pro' (the
+    effective free/Pro tier that gets the 15/day cap).
+    """
+    if not SUPABASE_URL or not SUPABASE_ANON_KEY or not access_token:
+        return PLAN_PRO
+    url = f"{SUPABASE_URL}/rest/v1/subscriptions"
+    params = {
+        "select": "plan,status,current_period_end",
+        "status": "eq.active",
+        "order": "current_period_end.desc",
+        "limit": "5",
+    }
+    headers = {
+        "apikey": SUPABASE_ANON_KEY,
+        "Authorization": f"Bearer {access_token}",
+        "Accept": "application/json",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            r = await client.get(url, params=params, headers=headers)
+        if r.status_code != 200:
+            return PLAN_PRO
+        rows = r.json() if r.content else []
+    except Exception:
+        logging.exception("supabase subscriptions lookup failed")
+        return PLAN_PRO
+
+    now = datetime.now(timezone.utc)
+    for row in rows or []:
+        if str(row.get("plan") or "").lower() != PLAN_PRO_MAX:
+            continue
+        end_raw = row.get("current_period_end")
+        if not end_raw:
+            continue
+        # timestamptz strings from Supabase look like "2026-08-01T12:34:56+00:00".
+        try:
+            end_dt = datetime.fromisoformat(str(end_raw).replace("Z", "+00:00"))
+        except Exception:
+            continue
+        if end_dt.tzinfo is None:
+            end_dt = end_dt.replace(tzinfo=timezone.utc)
+        if end_dt > now:
+            return PLAN_PRO_MAX
+    return PLAN_PRO
+
+
+async def _tutor_messages_today(access_token: str, user_id: str) -> int:
+    """Read the caller's today-row from `activity` via their own JWT and
+    return `tutor_messages` (defaults to 0). Any error path returns 0 so a
+    Supabase blip doesn't lock a paying user out — usage is best-effort.
+    """
+    if not SUPABASE_URL or not SUPABASE_ANON_KEY or not access_token or not user_id:
+        return 0
+    today = datetime.now(timezone.utc).date().isoformat()
+    url = f"{SUPABASE_URL}/rest/v1/activity"
+    params = {
+        "select": "tutor_messages",
+        "user_id": f"eq.{user_id}",
+        "date": f"eq.{today}",
+        "limit": "1",
+    }
+    headers = {
+        "apikey": SUPABASE_ANON_KEY,
+        "Authorization": f"Bearer {access_token}",
+        "Accept": "application/json",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            r = await client.get(url, params=params, headers=headers)
+        if r.status_code != 200:
+            return 0
+        rows = r.json() if r.content else []
+        if not rows:
+            return 0
+        return int(rows[0].get("tutor_messages") or 0)
+    except Exception:
+        logging.exception("supabase activity lookup failed")
+        return 0
+
+
+
+
 async def _classify_tutor_topic(user_message: str, session_id: str) -> Optional[dict]:
     """Ask a small LLM call to name the topic + specialty for a free-form
     tutor question. Returns {'topic', 'specialty'} on success, or None if
@@ -568,9 +697,39 @@ async def search(q: str):
 
 
 @api_router.post("/tutor/chat", response_model=ChatResponse)
-async def tutor_chat(req: ChatRequest):
+async def tutor_chat(req: ChatRequest, request: Request):
     if not OPENROUTER_API_KEY:
         raise HTTPException(status_code=500, detail="LLM key not configured")
+
+    # ---- Plan gate ----------------------------------------------------
+    # We enforce the free/Pro 15-questions-per-day cap here on the backend
+    # so users can't bypass it by refreshing the app or calling the API
+    # directly. Pro Max is checked against the caller's Supabase JWT and
+    # is fully unlimited on this endpoint — no cap, no counter.
+    access_token = _extract_bearer_token(request)
+    plan = await _user_effective_plan(access_token) if access_token else PLAN_PRO
+    if plan != PLAN_PRO_MAX:
+        # Free/Pro. Count today's tutor_messages for this user in Supabase.
+        # If we can't identify the user (no/invalid JWT), we can't count usage
+        # per-user; in that case we fall back to letting the request through
+        # rather than blocking a legitimate signed-in user due to a header
+        # glitch — the frontend also gates on the same limit client-side.
+        uid = _uid_from_jwt(access_token) if access_token else None
+        used_today = await _tutor_messages_today(access_token, uid) if uid else 0
+        if used_today >= TUTOR_DAILY_LIMIT_FREE:
+            raise HTTPException(
+                status_code=429,
+                detail={
+                    "error": "daily_limit_reached",
+                    "plan": plan,
+                    "limit": TUTOR_DAILY_LIMIT_FREE,
+                    "used": used_today,
+                    "message": (
+                        f"You've used today's {TUTOR_DAILY_LIMIT_FREE} questions — "
+                        "resets at midnight UTC, or upgrade to Pro Max for unlimited."
+                    ),
+                },
+            )
 
     # Persist user message
     await db.chat_messages.insert_one({

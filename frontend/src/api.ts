@@ -3,20 +3,63 @@ import {
   getHomeData as _supaGetHome,
   getProgressSummary as _supaGetProgressSummary,
 } from '@/src/lib/progressStore';
+import { supabase } from '@/src/lib/supabase';
 
 const BASE = process.env.EXPO_PUBLIC_BACKEND_URL as string;
 
+/** Error subclass thrown by req() when the backend returns 429 with a
+ * daily_limit_reached payload, so the tutor UI can render a friendly
+ * upgrade prompt inline instead of the generic error string. */
+export class DailyLimitError extends Error {
+  code: 'daily_limit_reached';
+  plan: string;
+  limit: number;
+  used: number;
+  friendly: string;
+  constructor(payload: { plan?: string; limit?: number; used?: number; message?: string }) {
+    super(payload.message || 'Daily limit reached');
+    this.code = 'daily_limit_reached';
+    this.plan = payload.plan || 'pro';
+    this.limit = payload.limit ?? 15;
+    this.used = payload.used ?? this.limit;
+    this.friendly = payload.message || "You've reached today's question limit.";
+  }
+}
+
 async function req<T = any>(path: string, opts: RequestInit = {}): Promise<T> {
+  // Attach the signed-in user's Supabase JWT so the backend can look up
+  // the caller's subscription/plan and enforce the daily tutor cap.
+  let authHeader: Record<string, string> = {};
+  try {
+    const { data } = await supabase.auth.getSession();
+    const token = data.session?.access_token;
+    if (token) authHeader = { Authorization: `Bearer ${token}` };
+  } catch {}
+
   const res = await fetch(`${BASE}/api${path}`, {
     ...opts,
     headers: {
       'Content-Type': 'application/json',
+      ...authHeader,
       ...(opts.headers || {}),
     },
   });
   if (!res.ok) {
-    const t = await res.text();
-    throw new Error(`API ${res.status}: ${t}`);
+    const raw = await res.text();
+    // Try to surface a structured 429 as a typed error the UI can act on.
+    if (res.status === 429) {
+      try {
+        const parsed = JSON.parse(raw);
+        const detail = parsed?.detail ?? parsed;
+        if (detail && detail.error === 'daily_limit_reached') {
+          throw new DailyLimitError(detail);
+        }
+      } catch (e) {
+        if (e instanceof DailyLimitError) throw e;
+        // fall through to generic error
+      }
+    }
+    throw new Error(`API ${res.status}: ${raw}`);
   }
   return res.json();
 }

@@ -89,6 +89,43 @@ async function currentUserId(): Promise<string | null> {
   return data.user?.id ?? null;
 }
 
+/** The caller's effective plan. Returns 'pro_max' only when the user has
+ * an ACTIVE subscription for plan='pro_max' whose current_period_end is
+ * still in the future. Everything else (no row, cancelled/past_due,
+ * wrong plan, expired period) collapses to 'pro' — the effective free/
+ * Pro tier that gets the 15-question daily cap and the 5-row history
+ * cutoff.
+ *
+ * Mirrors the exact same rule the backend enforces in
+ * server.py::_user_effective_plan so client and server never disagree.
+ */
+export type EffectivePlan = 'pro' | 'pro_max';
+
+export async function getUserPlan(): Promise<EffectivePlan> {
+  const uid = await currentUserId();
+  if (!uid) return 'pro';
+  try {
+    const { data, error } = await supabase
+      .from('subscriptions')
+      .select('plan, status, current_period_end')
+      .eq('status', 'active')
+      .order('current_period_end', { ascending: false })
+      .limit(5);
+    if (error || !data) return 'pro';
+    const now = Date.now();
+    for (const row of data) {
+      if (String(row.plan || '').toLowerCase() !== 'pro_max') continue;
+      const endRaw = row.current_period_end;
+      if (!endRaw) continue;
+      const endMs = new Date(endRaw).getTime();
+      if (Number.isFinite(endMs) && endMs > now) return 'pro_max';
+    }
+    return 'pro';
+  } catch {
+    return 'pro';
+  }
+}
+
 /** Upsert one row per (user_id, date) in `activity`, plus (optionally) one
  * row per (user_id, topic_id) in `topic_interactions`. Silent-fail — never
  * throws, because this shouldn't ever break a user flow. */
