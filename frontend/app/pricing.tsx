@@ -1,12 +1,16 @@
 import { useState } from 'react';
-import { View, Text, StyleSheet, Pressable, useWindowDimensions } from 'react-native';
-import { useRouter } from 'expo-router';
+import { View, Text, StyleSheet, Pressable, useWindowDimensions, Platform, ActivityIndicator } from 'react-native';
+import { useRouter, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { MarketingLayout } from '@/src/components/marketing/MarketingLayout';
 import { colors, spacing, radii, type, fonts, shadows } from '@/src/theme';
 import { SeoHead } from '@/src/components/marketing/SeoHead';
+import { supabase } from '@/src/lib/supabase';
+
+const BASE = process.env.EXPO_PUBLIC_BACKEND_URL as string;
 
 type Cycle = 'monthly' | 'yearly';
+type Plan = 'pro' | 'pro_max';
 
 const FAQ: { q: string; a: React.ReactNode }[] = [
   {
@@ -73,8 +77,67 @@ function PrivacyLink() {
 
 export default function Pricing() {
   const router = useRouter();
+  const params = useLocalSearchParams<{ checkout?: string }>();
   const { width } = useWindowDimensions();
   const isWide = width >= 900;
+  const [cycle, setCycle] = useState<Cycle>('monthly');
+  const [pending, setPending] = useState<Plan | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const cancelledBanner = params.checkout === 'cancelled';
+
+  const startCheckout = async (plan: Plan) => {
+    if (pending) return;
+    setError(null);
+    setPending(plan);
+    try {
+      const { data: sess } = await supabase.auth.getSession();
+      const token = sess.session?.access_token;
+      if (!token) {
+        // Not signed in — send them to auth first, and preserve their choice.
+        router.push({ pathname: '/auth', params: { next: '/pricing' } });
+        return;
+      }
+      const res = await fetch(`${BASE}/api/checkout/create`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          plan,
+          cycle,
+          email: sess.session?.user?.email,
+          name: sess.session?.user?.user_metadata?.full_name,
+        }),
+      });
+      if (!res.ok) {
+        const txt = await res.text();
+        throw new Error(`Checkout failed (${res.status}): ${txt.slice(0, 200)}`);
+      }
+      const json = await res.json();
+      const url = json.checkout_url as string | undefined;
+      if (!url) throw new Error('Checkout URL missing from server response');
+      if (Platform.OS === 'web' && typeof window !== 'undefined') {
+        window.location.assign(url);
+      } else {
+        // Native fallback (should not happen in web-only preview).
+        router.push(url as any);
+      }
+    } catch (e: any) {
+      setError(e?.message || "Couldn't start checkout");
+      setPending(null);
+    }
+  };
+
+  const proPrice = cycle === 'monthly' ? '19' : '120';
+  const proSub = cycle === 'monthly'
+    ? 'or $120 / year (equivalent to $10/month)'
+    : 'or $19 / month';
+  const proMaxPrice = cycle === 'monthly' ? '39' : '229';
+  const proMaxSub = cycle === 'monthly'
+    ? 'or $229 / year (equivalent to ~$19/month)'
+    : 'or $39 / month';
+  const perLabel = cycle === 'monthly' ? '/ month' : '/ year';
 
   return (
     <MarketingLayout>
@@ -92,6 +155,40 @@ export default function Pricing() {
           Two plans. No hidden tiers, no feature bait-and-switch, no surprise charges. Upgrade,
           downgrade, or cancel whenever your study needs change.
         </Text>
+
+        {/* Billing-cycle toggle */}
+        <View style={styles.cycleToggle} testID="pricing-cycle-toggle">
+          <Pressable
+            testID="cycle-monthly"
+            onPress={() => setCycle('monthly')}
+            style={[styles.cycleBtn, cycle === 'monthly' && styles.cycleBtnActive]}
+          >
+            <Text style={[styles.cycleText, cycle === 'monthly' && styles.cycleTextActive]}>Monthly</Text>
+          </Pressable>
+          <Pressable
+            testID="cycle-yearly"
+            onPress={() => setCycle('yearly')}
+            style={[styles.cycleBtn, cycle === 'yearly' && styles.cycleBtnActive]}
+          >
+            <Text style={[styles.cycleText, cycle === 'yearly' && styles.cycleTextActive]}>
+              Yearly · save ~47%
+            </Text>
+          </Pressable>
+        </View>
+
+        {cancelledBanner && (
+          <View testID="pricing-cancelled-banner" style={styles.cancelledBanner}>
+            <Ionicons name="information-circle-outline" size={16} color={colors.textSecondary} />
+            <Text style={styles.cancelledText}>Checkout cancelled. No charge was made.</Text>
+          </View>
+        )}
+
+        {error && (
+          <View testID="pricing-error" style={styles.errorBanner}>
+            <Ionicons name="alert-circle-outline" size={16} color={colors.error} />
+            <Text style={styles.errorText}>{error}</Text>
+          </View>
+        )}
       </View>
 
       {/* Plans */}
@@ -105,10 +202,10 @@ export default function Pricing() {
             <View style={styles.priceBlock}>
               <View style={styles.priceRow}>
                 <Text style={styles.priceDollar}>$</Text>
-                <Text style={styles.priceNum}>19</Text>
-                <Text style={styles.pricePer}>/ month</Text>
+                <Text testID="price-pro" style={styles.priceNum}>{proPrice}</Text>
+                <Text style={styles.pricePer}>{perLabel}</Text>
               </View>
-              <Text style={styles.priceAlt}>or $120 / year (equivalent to $10/month)</Text>
+              <Text style={styles.priceAlt}>{proSub}</Text>
             </View>
 
             <View style={styles.divider} />
@@ -122,11 +219,18 @@ export default function Pricing() {
 
             <Pressable
               testID="plan-cta-pro"
-              onPress={() => router.push('/get-started?plan=pro' as any)}
-              style={[styles.planCta, styles.planCtaDark]}
+              onPress={() => startCheckout('pro')}
+              disabled={pending !== null}
+              style={[styles.planCta, styles.planCtaDark, pending !== null && { opacity: 0.6 }]}
             >
-              <Text style={styles.planCtaDarkText}>Choose Pro</Text>
-              <Ionicons name="arrow-forward" size={17} color={colors.onInverse} />
+              {pending === 'pro' ? (
+                <ActivityIndicator color={colors.onInverse} />
+              ) : (
+                <>
+                  <Text style={styles.planCtaDarkText}>Choose Pro</Text>
+                  <Ionicons name="arrow-forward" size={17} color={colors.onInverse} />
+                </>
+              )}
             </Pressable>
           </View>
 
@@ -144,12 +248,12 @@ export default function Pricing() {
             <View style={styles.priceBlock}>
               <View style={styles.priceRow}>
                 <Text style={[styles.priceDollar, { color: colors.onInverse }]}>$</Text>
-                <Text style={[styles.priceNum, { color: colors.onInverse }]}>39</Text>
-                <Text style={[styles.pricePer, { color: '#B8B0A2' }]}>/ month</Text>
+                <Text testID="price-pro-max" style={[styles.priceNum, { color: colors.onInverse }]}>
+                  {proMaxPrice}
+                </Text>
+                <Text style={[styles.pricePer, { color: '#B8B0A2' }]}>{perLabel}</Text>
               </View>
-              <Text style={[styles.priceAlt, { color: '#DDD1BF' }]}>
-                or $229 / year (equivalent to ~$19/month)
-              </Text>
+              <Text style={[styles.priceAlt, { color: '#DDD1BF' }]}>{proMaxSub}</Text>
             </View>
 
             <View style={[styles.divider, { backgroundColor: '#3F3D38' }]} />
@@ -161,11 +265,18 @@ export default function Pricing() {
 
             <Pressable
               testID="plan-cta-pro-max"
-              onPress={() => router.push('/get-started?plan=pro_max' as any)}
-              style={[styles.planCta, styles.planCtaLight]}
+              onPress={() => startCheckout('pro_max')}
+              disabled={pending !== null}
+              style={[styles.planCta, styles.planCtaLight, pending !== null && { opacity: 0.6 }]}
             >
-              <Text style={styles.planCtaLightText}>Choose Pro Max</Text>
-              <Ionicons name="arrow-forward" size={17} color={colors.text} />
+              {pending === 'pro_max' ? (
+                <ActivityIndicator color={colors.text} />
+              ) : (
+                <>
+                  <Text style={styles.planCtaLightText}>Choose Pro Max</Text>
+                  <Ionicons name="arrow-forward" size={17} color={colors.text} />
+                </>
+              )}
             </Pressable>
           </View>
         </View>
@@ -234,6 +345,64 @@ const styles = StyleSheet.create({
   sub: {
     fontFamily: fonts.sans, fontSize: 17, color: colors.textSecondary,
     textAlign: 'center', lineHeight: 27, maxWidth: 640, marginTop: spacing.sm,
+  },
+  cycleToggle: {
+    flexDirection: 'row',
+    alignSelf: 'center',
+    marginTop: spacing.lg,
+    padding: 4,
+    borderRadius: radii.pill,
+    backgroundColor: colors.bgSecondary,
+    gap: 4,
+  },
+  cycleBtn: {
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: radii.pill,
+  },
+  cycleBtnActive: {
+    backgroundColor: colors.bgElevated,
+    ...(shadows.soft as any),
+  },
+  cycleText: {
+    fontFamily: fonts.sansMedium,
+    fontSize: 13,
+    color: colors.textSecondary,
+  },
+  cycleTextActive: {
+    color: colors.text,
+    fontFamily: fonts.sansSemi,
+  },
+  cancelledBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: spacing.md,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: radii.pill,
+    backgroundColor: colors.bgSecondary,
+  },
+  cancelledText: {
+    fontFamily: fonts.sansMedium,
+    fontSize: 13,
+    color: colors.textSecondary,
+  },
+  errorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: spacing.md,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: radii.pill,
+    backgroundColor: '#FBE9E7',
+  },
+  errorText: {
+    fontFamily: fonts.sansMedium,
+    fontSize: 13,
+    color: colors.error,
+    flexShrink: 1,
   },
 
   plansWrap: { paddingHorizontal: spacing.xl, paddingBottom: 48, paddingTop: spacing.xl },

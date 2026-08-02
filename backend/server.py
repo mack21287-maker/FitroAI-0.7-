@@ -32,6 +32,23 @@ SUPABASE_ANON_KEY = os.environ.get('SUPABASE_ANON_KEY', '')
 # Free-tier / Pro daily tutor question cap. Pro Max ignores this entirely.
 TUTOR_DAILY_LIMIT_FREE = int(os.environ.get('TUTOR_DAILY_LIMIT_FREE', '15'))
 
+# Dodo Payments (Test Mode). Test-mode API host is test.dodopayments.com.
+DODO_API_KEY = os.environ.get('DODO_API_KEY', '')
+DODO_WEBHOOK_SECRET = os.environ.get('DODO_WEBHOOK_SECRET', '')
+DODO_API_BASE = os.environ.get('DODO_API_BASE', 'https://test.dodopayments.com').rstrip('/')
+PUBLIC_APP_URL = os.environ.get('PUBLIC_APP_URL', '').rstrip('/')
+
+# product_id -> (plan, billing_cycle). Populated from env so real IDs never
+# live in the codebase / git history.
+DODO_PRODUCT_MAP = {
+    os.environ.get('DODO_PRODUCT_PRO_MONTHLY', ''):     ('pro',     'monthly'),
+    os.environ.get('DODO_PRODUCT_PRO_YEARLY', ''):      ('pro',     'yearly'),
+    os.environ.get('DODO_PRODUCT_PROMAX_MONTHLY', ''):  ('pro_max', 'monthly'),
+    os.environ.get('DODO_PRODUCT_PROMAX_YEARLY', ''):   ('pro_max', 'yearly'),
+}
+# Reverse for lookup by (plan, cycle) when creating a checkout.
+DODO_PRICE_TO_PRODUCT = {v: k for k, v in DODO_PRODUCT_MAP.items() if k}
+
 # Push notifications (Expo Push service).
 EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send"
 # EXPO_ACCESS_TOKEN is optional. If your Expo project requires "Enhanced push
@@ -592,6 +609,146 @@ async def _tutor_messages_today(access_token: str, user_id: str) -> int:
         return 0
 
 
+# ============ DODO PAYMENTS (checkout + webhook) ============
+# Standard Webhooks signature verification per
+# https://github.com/standard-webhooks/standard-webhooks — Dodo follows that spec.
+import base64 as _b64
+import hmac as _hmac
+import hashlib as _hashlib
+import time as _time
+
+
+def _verify_dodo_signature(
+    raw_body: bytes,
+    webhook_id: str,
+    webhook_timestamp: str,
+    webhook_signature: str,
+    secret: str,
+) -> bool:
+    if not secret or not secret.startswith("whsec_"):
+        return False
+    try:
+        key = _b64.b64decode(secret[len("whsec_"):])
+        ts_int = int(webhook_timestamp)
+    except Exception:
+        return False
+    # 5-minute replay window.
+    if abs(_time.time() - ts_int) > 300:
+        return False
+    signed = f"{webhook_id}.{webhook_timestamp}.".encode("utf-8") + raw_body
+    digest = _hmac.new(key, signed, _hashlib.sha256).digest()
+    expected = _b64.b64encode(digest).decode("ascii")
+    for cand in webhook_signature.split():
+        version, sep, value = cand.partition(",")
+        if sep and version == "v1" and _hmac.compare_digest(value, expected):
+            return True
+    return False
+
+
+async def _dodo_create_checkout(
+    product_id: str,
+    supabase_user_id: str,
+    plan: str,
+    billing_cycle: str,
+    customer_email: Optional[str],
+    customer_name: Optional[str],
+) -> dict:
+    """Create a single-use hosted checkout session at Dodo. Returns
+    {session_id, checkout_url} on success. Raises HTTPException on failure."""
+    if not DODO_API_KEY:
+        raise HTTPException(status_code=500, detail="Dodo not configured")
+    payload = {
+        "product_cart": [{"product_id": product_id, "quantity": 1}],
+        # These fields come back on the webhook as data.metadata.*
+        "metadata": {
+            "supabase_user_id": supabase_user_id,
+            "plan": plan,
+            "billing_cycle": billing_cycle,
+        },
+        "return_url": f"{PUBLIC_APP_URL}/get-started/success"
+                      f"?plan={plan}&cycle={billing_cycle}",
+    }
+    if customer_email or customer_name:
+        payload["customer"] = {
+            k: v for k, v in {"email": customer_email, "name": customer_name}.items() if v
+        }
+    headers = {
+        "Authorization": f"Bearer {DODO_API_KEY}",
+        "Content-Type": "application/json",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
+            r = await client.post(f"{DODO_API_BASE}/checkouts", json=payload, headers=headers)
+    except Exception as e:
+        logging.exception("dodo checkout network error")
+        raise HTTPException(status_code=502, detail=f"Dodo unreachable: {e}")
+    if r.is_error:
+        logging.error("dodo checkout error: %s %s", r.status_code, r.text[:400])
+        raise HTTPException(status_code=502, detail="Unable to create checkout")
+    data = r.json() or {}
+    url = data.get("checkout_url") or data.get("payment_link") or data.get("url")
+    session_id = data.get("session_id") or data.get("id") or data.get("checkout_id")
+    if not url:
+        logging.error("dodo checkout returned no url: %s", data)
+        raise HTTPException(status_code=502, detail="Dodo returned no checkout URL")
+    return {"session_id": session_id, "checkout_url": url}
+
+
+async def _apply_subscription_event(
+    user_id: str,
+    dodo_subscription_id: str,
+    dodo_customer_id: Optional[str],
+    plan: str,
+    billing_cycle: str,
+    status: str,
+    current_period_end: datetime,
+) -> None:
+    """Call the SECURITY DEFINER Supabase RPC that upserts the caller's row
+    in `public.subscriptions`, matched on dodo_subscription_id.
+    """
+    if not (SUPABASE_URL and SUPABASE_ANON_KEY):
+        raise HTTPException(status_code=500, detail="Supabase not configured")
+    url = f"{SUPABASE_URL}/rest/v1/rpc/apply_subscription_event"
+    headers = {
+        "apikey": SUPABASE_ANON_KEY,
+        "Authorization": f"Bearer {SUPABASE_ANON_KEY}",
+        "Content-Type": "application/json",
+    }
+    body = {
+        "p_user_id": user_id,
+        "p_dodo_subscription_id": dodo_subscription_id,
+        "p_dodo_customer_id": dodo_customer_id,
+        "p_plan": plan,
+        "p_billing_cycle": billing_cycle,
+        "p_status": status,
+        "p_current_period_end": current_period_end.astimezone(timezone.utc).isoformat(),
+    }
+    try:
+        async with httpx.AsyncClient(timeout=8) as client:
+            r = await client.post(url, json=body, headers=headers)
+    except Exception:
+        logging.exception("supabase RPC network error")
+        raise HTTPException(status_code=502, detail="Supabase RPC unreachable")
+    if r.is_error:
+        logging.error("supabase RPC error: %s %s", r.status_code, r.text[:400])
+        raise HTTPException(status_code=502, detail="Supabase RPC failed")
+
+
+def _plan_period_end(billing_cycle: str, base: Optional[datetime] = None) -> datetime:
+    base = base or datetime.now(timezone.utc)
+    if billing_cycle == "yearly":
+        return base + timedelta(days=365)
+    return base + timedelta(days=30)
+
+
+def _lookup_product(product_id: str) -> Optional[Tuple[str, str]]:
+    """Return (plan, billing_cycle) for a known Dodo product_id, else None."""
+    return DODO_PRODUCT_MAP.get(product_id)
+
+
+
+
+
 
 
 async def _classify_tutor_topic(user_message: str, session_id: str) -> Optional[dict]:
@@ -784,6 +941,174 @@ async def tutor_history(session_id: str):
         {"session_id": session_id}, {"_id": 0}
     ).sort("created_at", 1).to_list(200)
     return {"messages": msgs}
+
+
+# ---- Checkout creation (authenticated caller only) --------------------
+class CheckoutCreateRequest(BaseModel):
+    plan: Literal["pro", "pro_max"]
+    cycle: Literal["monthly", "yearly"]
+    email: Optional[str] = None
+    name: Optional[str] = None
+
+
+@api_router.post("/checkout/create")
+async def checkout_create(body: CheckoutCreateRequest, request: Request):
+    """Create a Dodo checkout session for the currently signed-in user.
+    The caller MUST forward their Supabase JWT — we take the user's id
+    from the JWT's `sub` claim (unverified decode; if forged, the
+    subsequent Supabase RPC in the webhook still can't misroute because
+    Dodo would echo back the same metadata that was set here). The user's
+    supabase user_id is embedded as `metadata.supabase_user_id` on the
+    checkout so the webhook can link the payment back to the right row.
+    """
+    token = _extract_bearer_token(request)
+    if not token:
+        raise HTTPException(status_code=401, detail="Sign in required")
+    uid = _uid_from_jwt(token)
+    if not uid:
+        raise HTTPException(status_code=401, detail="Invalid session token")
+
+    product_id = DODO_PRICE_TO_PRODUCT.get((body.plan, body.cycle))
+    if not product_id:
+        raise HTTPException(status_code=400, detail="Unknown plan/cycle combination")
+
+    result = await _dodo_create_checkout(
+        product_id=product_id,
+        supabase_user_id=uid,
+        plan=body.plan,
+        billing_cycle=body.cycle,
+        customer_email=body.email,
+        customer_name=body.name,
+    )
+    return result
+
+
+# ---- Dodo webhook receiver -------------------------------------------
+@api_router.post("/webhooks/dodo")
+async def dodo_webhook(request: Request):
+    """Standard-Webhooks receiver for Dodo events.
+    Verifies signature, dedups by webhook-id, and routes recognised events
+    to the SECURITY DEFINER RPC that owns the write to public.subscriptions.
+    Returns 200 for any duplicate or ignored event so Dodo doesn't retry
+    forever; returns 401 for signature failures; 400 for malformed bodies.
+    """
+    raw = await request.body()
+    webhook_id = request.headers.get("webhook-id", "") or ""
+    webhook_ts = request.headers.get("webhook-timestamp", "") or ""
+    webhook_sig = request.headers.get("webhook-signature", "") or ""
+
+    if not _verify_dodo_signature(raw, webhook_id, webhook_ts, webhook_sig, DODO_WEBHOOK_SECRET):
+        raise HTTPException(status_code=401, detail="Invalid webhook signature")
+
+    try:
+        event = json.loads(raw.decode("utf-8") or "{}")
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+
+    # Idempotency: dedup by webhook-id in Mongo. This collection is separate
+    # from anything user-facing; it's purely a replay guard.
+    if webhook_id:
+        try:
+            await db.dodo_webhook_events.create_index("webhook_id", unique=True)
+        except Exception:
+            pass
+        try:
+            await db.dodo_webhook_events.insert_one({
+                "webhook_id": webhook_id,
+                "event_type": event.get("type"),
+                "received_at": _iso(datetime.now(timezone.utc)),
+                # Trim payload; we don't need to persist the whole thing.
+                "type": event.get("type"),
+            })
+        except Exception as e:
+            if "duplicate key" in str(e).lower():
+                return {"received": True, "duplicate": True}
+            # Any other insert error we swallow — we still want to process.
+            logging.warning("webhook dedup insert failed: %s", e)
+
+    event_type = event.get("type") or ""
+    data = event.get("data") or {}
+    meta = (data.get("metadata") or {}) if isinstance(data, dict) else {}
+
+    supabase_user_id = meta.get("supabase_user_id")
+    plan_hint = meta.get("plan")
+    cycle_hint = meta.get("billing_cycle")
+
+    subscription_id = data.get("subscription_id") or data.get("id") or ""
+    customer_id = data.get("customer_id") or (data.get("customer") or {}).get("customer_id") \
+        if isinstance(data.get("customer"), dict) else data.get("customer_id")
+
+    # If the event references a product, use it to canonicalise (plan, cycle).
+    product_id = (
+        data.get("product_id")
+        or (data.get("product_cart") or [{}])[0].get("product_id")
+        if isinstance(data.get("product_cart"), list) else data.get("product_id")
+    )
+    resolved = _lookup_product(product_id) if product_id else None
+    plan = (resolved[0] if resolved else plan_hint) or None
+    cycle = (resolved[1] if resolved else cycle_hint) or None
+
+    # Route.
+    try:
+        if event_type in ("payment.succeeded", "subscription.renewed"):
+            if not (supabase_user_id and subscription_id and plan and cycle):
+                logging.warning("dodo webhook %s missing required fields (uid=%s sub=%s plan=%s cycle=%s)",
+                                event_type, supabase_user_id, subscription_id, plan, cycle)
+                return {"received": True, "skipped": "missing_fields"}
+            period_end = _plan_period_end(cycle)
+            await _apply_subscription_event(
+                user_id=supabase_user_id,
+                dodo_subscription_id=subscription_id,
+                dodo_customer_id=customer_id,
+                plan=plan,
+                billing_cycle=cycle,
+                status="active",
+                current_period_end=period_end,
+            )
+            return {"received": True, "status": "active"}
+
+        if event_type == "subscription.cancelled":
+            if not (supabase_user_id and subscription_id and plan and cycle):
+                return {"received": True, "skipped": "missing_fields"}
+            # Preserve the existing period_end where we can. Since we don't
+            # read the current row from here, fall back to now — meaning
+            # cancellation takes effect immediately from the app's PoV
+            # (they lose Pro Max the moment Dodo tells us it's cancelled).
+            await _apply_subscription_event(
+                user_id=supabase_user_id,
+                dodo_subscription_id=subscription_id,
+                dodo_customer_id=customer_id,
+                plan=plan,
+                billing_cycle=cycle,
+                status="cancelled",
+                current_period_end=datetime.now(timezone.utc),
+            )
+            return {"received": True, "status": "cancelled"}
+
+        if event_type == "payment.failed":
+            if not (supabase_user_id and subscription_id and plan and cycle):
+                return {"received": True, "skipped": "missing_fields"}
+            await _apply_subscription_event(
+                user_id=supabase_user_id,
+                dodo_subscription_id=subscription_id,
+                dodo_customer_id=customer_id,
+                plan=plan,
+                billing_cycle=cycle,
+                status="past_due",
+                current_period_end=datetime.now(timezone.utc),
+            )
+            return {"received": True, "status": "past_due"}
+
+        # Any other event: accept but don't act.
+        return {"received": True, "ignored": event_type}
+    except HTTPException:
+        raise
+    except Exception:
+        logging.exception("dodo webhook processing failed")
+        # Return 500 so Dodo retries.
+        raise HTTPException(status_code=500, detail="Webhook processing failed")
+
+
 
 
 @api_router.get("/quiz/next")

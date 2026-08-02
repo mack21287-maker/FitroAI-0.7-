@@ -80,3 +80,9 @@ memory/test_credentials.md
 
 # Mobile development
 android-sdk/
+# Secrets — never commit
+.env
+.env.local
+.env.*.local
+backend/.env
+frontend/.env
