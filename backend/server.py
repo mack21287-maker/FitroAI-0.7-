@@ -497,7 +497,14 @@ def _tutor_topic_id(topic_name: str) -> str:
 
 
 PLAN_PRO_MAX = "pro_max"
-PLAN_PRO = "pro"  # used as the effective "free/Pro" tier for anyone without an active pro_max sub
+PLAN_PRO = "pro"
+PLAN_FREE = "free"
+
+# Per-plan daily AI Tutor question caps. Pro Max is unlimited (no entry here).
+DAILY_CAPS = {
+    PLAN_FREE: 1,
+    PLAN_PRO: TUTOR_DAILY_LIMIT_FREE,  # 15 by default
+}
 
 
 def _extract_bearer_token(request: Request) -> Optional[str]:
@@ -528,12 +535,13 @@ def _uid_from_jwt(token: str) -> Optional[str]:
 async def _user_effective_plan(access_token: str) -> str:
     """Return 'pro_max' iff the caller has an ACTIVE subscription row for
     plan='pro_max' whose current_period_end is still in the future.
-    Everything else — no row, cancelled/past_due, wrong plan, missing
-    period_end, invalid token, network error — collapses to 'pro' (the
-    effective free/Pro tier that gets the 15/day cap).
+    Return 'pro' for an active row with plan='pro' whose period is still
+    in the future. Everything else (no row, cancelled/past_due, expired,
+    invalid token, network error) collapses to 'free' — 1 AI Tutor
+    message per day, enforced at the top of /api/tutor/chat.
     """
     if not SUPABASE_URL or not SUPABASE_ANON_KEY or not access_token:
-        return PLAN_PRO
+        return PLAN_FREE
     url = f"{SUPABASE_URL}/rest/v1/subscriptions"
     params = {
         "select": "plan,status,current_period_end",
@@ -550,29 +558,32 @@ async def _user_effective_plan(access_token: str) -> str:
         async with httpx.AsyncClient(timeout=6.0) as client:
             r = await client.get(url, params=params, headers=headers)
         if r.status_code != 200:
-            return PLAN_PRO
+            return PLAN_FREE
         rows = r.json() if r.content else []
     except Exception:
         logging.exception("supabase subscriptions lookup failed")
-        return PLAN_PRO
+        return PLAN_FREE
 
     now = datetime.now(timezone.utc)
+    best = PLAN_FREE
     for row in rows or []:
-        if str(row.get("plan") or "").lower() != PLAN_PRO_MAX:
-            continue
         end_raw = row.get("current_period_end")
         if not end_raw:
             continue
-        # timestamptz strings from Supabase look like "2026-08-01T12:34:56+00:00".
         try:
             end_dt = datetime.fromisoformat(str(end_raw).replace("Z", "+00:00"))
         except Exception:
             continue
         if end_dt.tzinfo is None:
             end_dt = end_dt.replace(tzinfo=timezone.utc)
-        if end_dt > now:
+        if end_dt <= now:
+            continue
+        plan = str(row.get("plan") or "").lower()
+        if plan == PLAN_PRO_MAX:
             return PLAN_PRO_MAX
-    return PLAN_PRO
+        if plan == PLAN_PRO and best != PLAN_PRO_MAX:
+            best = PLAN_PRO
+    return best
 
 
 async def _tutor_messages_today(access_token: str, user_id: str) -> int:
@@ -859,32 +870,36 @@ async def tutor_chat(req: ChatRequest, request: Request):
         raise HTTPException(status_code=500, detail="LLM key not configured")
 
     # ---- Plan gate ----------------------------------------------------
-    # We enforce the free/Pro 15-questions-per-day cap here on the backend
-    # so users can't bypass it by refreshing the app or calling the API
-    # directly. Pro Max is checked against the caller's Supabase JWT and
-    # is fully unlimited on this endpoint — no cap, no counter.
+    # Backend enforcement of the per-plan daily AI Tutor cap. Pro Max is
+    # fully unlimited; Pro gets 15/day; Free tier (no active subscription)
+    # gets 1/day and hits an upgrade paywall on message #2. Users can't
+    # bypass by refreshing or hitting the API directly — the check is here
+    # BEFORE any LLM call happens.
     access_token = _extract_bearer_token(request)
-    plan = await _user_effective_plan(access_token) if access_token else PLAN_PRO
+    plan = await _user_effective_plan(access_token) if access_token else PLAN_FREE
     if plan != PLAN_PRO_MAX:
-        # Free/Pro. Count today's tutor_messages for this user in Supabase.
-        # If we can't identify the user (no/invalid JWT), we can't count usage
-        # per-user; in that case we fall back to letting the request through
-        # rather than blocking a legitimate signed-in user due to a header
-        # glitch — the frontend also gates on the same limit client-side.
+        cap = DAILY_CAPS.get(plan, DAILY_CAPS[PLAN_FREE])
         uid = _uid_from_jwt(access_token) if access_token else None
         used_today = await _tutor_messages_today(access_token, uid) if uid else 0
-        if used_today >= TUTOR_DAILY_LIMIT_FREE:
+        if used_today >= cap:
+            if plan == PLAN_FREE:
+                friendly = (
+                    "You've used your free question for today. Upgrade to Pro or Pro Max "
+                    "to keep learning."
+                )
+            else:
+                friendly = (
+                    f"You've used today's {cap} questions — resets at midnight UTC, "
+                    "or upgrade to Pro Max for unlimited."
+                )
             raise HTTPException(
                 status_code=429,
                 detail={
                     "error": "daily_limit_reached",
                     "plan": plan,
-                    "limit": TUTOR_DAILY_LIMIT_FREE,
+                    "limit": cap,
                     "used": used_today,
-                    "message": (
-                        f"You've used today's {TUTOR_DAILY_LIMIT_FREE} questions — "
-                        "resets at midnight UTC, or upgrade to Pro Max for unlimited."
-                    ),
+                    "message": friendly,
                 },
             )
 

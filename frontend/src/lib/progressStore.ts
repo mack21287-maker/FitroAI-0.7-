@@ -91,19 +91,18 @@ async function currentUserId(): Promise<string | null> {
 
 /** The caller's effective plan. Returns 'pro_max' only when the user has
  * an ACTIVE subscription for plan='pro_max' whose current_period_end is
- * still in the future. Everything else (no row, cancelled/past_due,
- * wrong plan, expired period) collapses to 'pro' — the effective free/
- * Pro tier that gets the 15-question daily cap and the 5-row history
- * cutoff.
+ * still in the future; 'pro' for an active 'pro' subscription. Anyone
+ * without an active row (or with cancelled/past_due/expired) is 'free'
+ * and only gets 1 AI Tutor message per day (enforced by the backend).
  *
- * Mirrors the exact same rule the backend enforces in
- * server.py::_user_effective_plan so client and server never disagree.
+ * Mirrors server.py::_user_effective_plan so client and server never
+ * disagree about which tier the user is on.
  */
-export type EffectivePlan = 'pro' | 'pro_max';
+export type EffectivePlan = 'free' | 'pro' | 'pro_max';
 
 export async function getUserPlan(): Promise<EffectivePlan> {
   const uid = await currentUserId();
-  if (!uid) return 'pro';
+  if (!uid) return 'free';
   try {
     const { data, error } = await supabase
       .from('subscriptions')
@@ -111,18 +110,20 @@ export async function getUserPlan(): Promise<EffectivePlan> {
       .eq('status', 'active')
       .order('current_period_end', { ascending: false })
       .limit(5);
-    if (error || !data) return 'pro';
+    if (error || !data) return 'free';
     const now = Date.now();
     for (const row of data) {
-      if (String(row.plan || '').toLowerCase() !== 'pro_max') continue;
       const endRaw = row.current_period_end;
       if (!endRaw) continue;
       const endMs = new Date(endRaw).getTime();
-      if (Number.isFinite(endMs) && endMs > now) return 'pro_max';
+      if (!Number.isFinite(endMs) || endMs <= now) continue;
+      const p = String(row.plan || '').toLowerCase();
+      if (p === 'pro_max') return 'pro_max';
+      if (p === 'pro') return 'pro';
     }
-    return 'pro';
+    return 'free';
   } catch {
-    return 'pro';
+    return 'free';
   }
 }
 

@@ -6,15 +6,17 @@ import { useRouter } from 'expo-router';
 import { Image } from 'expo-image';
 import { colors, spacing, radii, type, fonts, shadows, APP_NAME } from '@/src/theme';
 import { api } from '@/src/api';
-import { getUserId, isSubscribed } from '@/src/user';
+import { getUserId } from '@/src/user';
 import { useAuth } from '@/src/context/AuthContext';
+import { getUserPlan, type EffectivePlan } from '@/src/lib/progressStore';
 
 const AVATAR = 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?w=200&h=200&fit=crop&crop=faces&auto=format&q=80';
 
 export default function Profile() {
   const router = useRouter();
   const [user, setUser] = useState<any>(null);
-  const [subscribed, setSubscribed] = useState(false);
+  const [plan, setPlan] = useState<EffectivePlan>('free');
+  const [planLoading, setPlanLoading] = useState(true);
   const { session, signOut } = useAuth();
 
   useEffect(() => {
@@ -24,9 +26,19 @@ export default function Profile() {
         const u = await api.getUser(uid);
         setUser(u);
       } catch {}
-      setSubscribed(await isSubscribed());
+      try {
+        const p = await getUserPlan();
+        setPlan(p);
+      } catch {
+        setPlan('free');
+      } finally {
+        setPlanLoading(false);
+      }
     })();
   }, []);
+
+  const planLabel: string = plan === 'pro_max' ? 'Pro Max' : plan === 'pro' ? 'Pro' : 'Free';
+  const isPaid = plan === 'pro' || plan === 'pro_max';
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
@@ -50,21 +62,32 @@ export default function Profile() {
         <View style={[styles.planCard, shadows.card]}>
           <View style={styles.planTop}>
             <View style={styles.planIcon}>
-              <Ionicons name="star" size={20} color={colors.accent} />
+              <Ionicons
+                name={plan === 'pro_max' ? 'star' : plan === 'pro' ? 'star-outline' : 'sparkles-outline'}
+                size={20}
+                color={colors.accent}
+              />
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={styles.planEyebrow}>YOUR PLAN</Text>
-              <Text style={styles.planName}>{subscribed ? 'Fitro Premium' : 'Free tier'}</Text>
+              <Text style={styles.planEyebrow}>CURRENT PLAN</Text>
+              <Text style={styles.planName} testID="profile-current-plan">
+                {planLoading ? '…' : planLabel}
+              </Text>
             </View>
-            {!subscribed && (
-              <Pressable style={styles.upgradeBtn} testID="profile-upgrade" onPress={() => router.push('/paywall')}>
+            {!isPaid && !planLoading && (
+              <Pressable style={styles.upgradeBtn} testID="profile-upgrade" onPress={() => router.push('/pricing')}>
                 <Text style={styles.upgradeText}>Upgrade</Text>
               </Pressable>
             )}
           </View>
-          {!subscribed && (
+          {!planLoading && plan === 'free' && (
             <Text style={styles.planDesc}>
-              Unlock unlimited AI tutor, adaptive quiz bank, mastery analytics, and spaced repetition.
+              You&apos;re on the Free tier — 1 AI Tutor question per day. Upgrade for more.
+            </Text>
+          )}
+          {!planLoading && plan === 'pro' && (
+            <Text style={styles.planDesc}>
+              You&apos;re on Pro — 15 AI Tutor questions per day, 5 recent topics in History.
             </Text>
           )}
         </View>
